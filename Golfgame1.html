@@ -1,0 +1,529 @@
+﻿<!DOCTYPE html>
+<html lang="en" >
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mini Golf - 5 Levels with Score Tracking</title>
+  <style>
+    body {
+      margin: 0;
+      background: #2b6a4f;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      user-select: none;
+      color: white;
+      display: flex;
+      height: 100vh;
+      overflow: hidden;
+    }
+    #sidebar {
+      width: 250px;
+      background: #264653;
+      padding: 20px;
+      box-sizing: border-box;
+      border-right: 5px solid #2a9d8f;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+    }
+    #sidebar h2 {
+      margin-top: 0;
+      margin-bottom: 10px;
+      font-weight: 700;
+      font-size: 1.6rem;
+      color: #a7c957;
+      user-select:none;
+    }
+    #scoreTable {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    #scoreTable th, #scoreTable td {
+      border-bottom: 1px solid #3b5a21;
+      padding: 8px 6px;
+      text-align: left;
+      font-size: 0.9rem;
+    }
+    #scoreTable th {
+      color: #a7c957;
+    }
+    #scoreTable td {
+      color: #e9f1d9;
+    }
+    #gameContainer {
+      flex-grow: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px;
+      box-sizing: border-box;
+    }
+    #gameCanvas {
+      background: #a7c957;
+      border: 5px solid #264653;
+      border-radius: 12px;
+      cursor: crosshair;
+      max-width: 900px;
+      max-height: 500px;
+      width: 100%;
+      height: 100%;
+      box-sizing: border-box;
+    }
+    #ui {
+      margin-top: 15px;
+      width: 100%;
+      max-width: 900px;
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 15px;
+    }
+    button {
+      background: #264653;
+      border: none;
+      color: white;
+      padding: 10px 20px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 1rem;
+      user-select:none;
+      transition: background-color 0.3s ease;
+    }
+    button:hover {
+      background: #2a9d8f;
+    }
+    #message {
+      font-weight: 700;
+      font-size: 1.1rem;
+      min-width: 200px;
+      user-select:none;
+    }
+  </style>
+</head>
+<body>
+
+<div id="sidebar">
+  <h2>Scoreboard</h2>
+  <table id="scoreTable">
+    <thead>
+      <tr><th>Level</th><th>Shots</th><th>Result</th></tr>
+    </thead>
+    <tbody>
+      <!-- Filled dynamically -->
+    </tbody>
+  </table>
+</div>
+
+<div id="gameContainer">
+  <h1>Mini Golf - 5 Levels</h1>
+  <canvas id="gameCanvas" width="900" height="500"></canvas>
+  <div id="ui">
+    <span id="levelDisplay">Level: 1 / 5</span>
+    <span id="message"></span>
+    <button id="nextLevelBtn" style="display:none;">Next Level</button>
+    <button id="resetBtn">Reset Level</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  // Vector math utility
+  class Vector {
+    constructor(x, y) {
+      this.x = x;
+      this.y = y;
+    }
+    add(v) { return new Vector(this.x + v.x, this.y + v.y); }
+    subtract(v) { return new Vector(this.x - v.x, this.y - v.y); }
+    multiply(s) { return new Vector(this.x * s, this.y * s); }
+    length() { return Math.sqrt(this.x * this.x + this.y * this.y); }
+    normalize() {
+      const len = this.length();
+      if(len === 0) return new Vector(0, 0);
+      return new Vector(this.x / len, this.y / len);
+    }
+    dot(v) { return this.x * v.x + this.y * v.y; }
+  }
+
+  // Ball with physics
+  class Ball {
+    constructor(x, y, radius=15) {
+      this.pos = new Vector(x, y);
+      this.radius = radius;
+      this.vel = new Vector(0, 0);
+      this.moving = false;
+    }
+    update() {
+      if (!this.moving) return;
+      this.pos = this.pos.add(this.vel);
+      this.vel = this.vel.multiply(0.97); // friction
+      if (this.vel.length() < 0.05) {
+        this.vel = new Vector(0,0);
+        this.moving = false;
+      }
+    }
+    draw(ctx) {
+      let gradient = ctx.createRadialGradient(this.pos.x-5, this.pos.y-5, 3, this.pos.x, this.pos.y, this.radius);
+      gradient.addColorStop(0, "#f4f4f4");
+      gradient.addColorStop(1, "#b0b0b0");
+      ctx.fillStyle = gradient;
+      ctx.beginPath();
+      ctx.arc(this.pos.x, this.pos.y, this.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#777";
+      ctx.stroke();
+    }
+  }
+
+  // Hole
+  class Hole {
+    constructor(x, y, radius=20) {
+      this.pos = new Vector(x, y);
+      this.radius = radius;
+    }
+    draw(ctx) {
+      ctx.beginPath();
+      ctx.fillStyle = "#145214"; // dark green outer ring
+      ctx.arc(this.pos.x, this.pos.y, this.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.fillStyle = "black"; // hole center
+      ctx.arc(this.pos.x, this.pos.y, this.radius * 0.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    contains(ball) {
+      const dist = this.pos.subtract(ball.pos).length();
+      return dist < this.radius * 0.7;
+    }
+  }
+
+  // Base obstacle
+  class Obstacle {
+    constructor(type) { this.type = type; }
+    draw(ctx) {}
+    collide(ball) { return false; }
+  }
+
+  // Circle obstacle
+  class CircleObstacle extends Obstacle {
+    constructor(x, y, r) {
+      super('circle');
+      this.pos = new Vector(x, y);
+      this.r = r;
+    }
+    draw(ctx) {
+      ctx.fillStyle = "#6a994e";
+      ctx.strokeStyle = "#3b5a21";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(this.pos.x, this.pos.y, this.r, 0, Math.PI*2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    collide(ball) {
+      const dist = this.pos.subtract(ball.pos).length();
+      if (dist < this.r + ball.radius) {
+        const overlap = this.r + ball.radius - dist;
+        const norm = ball.pos.subtract(this.pos).normalize();
+        ball.pos = ball.pos.add(norm.multiply(overlap));
+        const dot = ball.vel.dot(norm);
+        ball.vel = ball.vel.subtract(norm.multiply(2 * dot)).multiply(0.8);
+        return true;
+      }
+      return false;
+    }
+  }
+
+  // Rect obstacle
+  class RectObstacle extends Obstacle {
+    constructor(x, y, w, h) {
+      super('rect');
+      this.x = x;
+      this.y = y;
+      this.w = w;
+      this.h = h;
+    }
+    draw(ctx) {
+      ctx.fillStyle = "#6a994e";
+      ctx.strokeStyle = "#3b5a21";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.rect(this.x, this.y, this.w, this.h);
+      ctx.fill();
+      ctx.stroke();
+    }
+    collide(ball) {
+      const closestX = Math.max(this.x, Math.min(ball.pos.x, this.x + this.w));
+      const closestY = Math.max(this.y, Math.min(ball.pos.y, this.y + this.h));
+      const distVec = ball.pos.subtract(new Vector(closestX, closestY));
+      const dist = distVec.length();
+      if (dist < ball.radius) {
+        if (dist === 0) return false;
+        const overlap = ball.radius - dist;
+        const norm = distVec.normalize();
+        ball.pos = ball.pos.add(norm.multiply(overlap));
+        const dot = ball.vel.dot(norm);
+        ball.vel = ball.vel.subtract(norm.multiply(2 * dot)).multiply(0.8);
+        return true;
+      }
+      return false;
+    }
+  }
+
+  // Level data: ball start, hole pos, obstacles, par
+  const levels = [
+    {
+      ballStart: [100, 250],
+      holePos: [800, 250],
+      obstacles: [
+        new RectObstacle(400, 150, 20, 200),
+        new CircleObstacle(600, 250, 40),
+      ],
+      par: 4
+    },
+    {
+      ballStart: [150, 400],
+      holePos: [800, 100],
+      obstacles: [
+        new CircleObstacle(300, 350, 50),
+        new RectObstacle(450, 50, 20, 350),
+        new CircleObstacle(700, 250, 30),
+      ],
+      par: 5
+    },
+    {
+      ballStart: [100, 100],
+      holePos: [800, 400],
+      obstacles: [
+        new RectObstacle(200, 200, 500, 20),
+        new CircleObstacle(600, 350, 60),
+      ],
+      par: 3
+    },
+    {
+      ballStart: [850, 450],
+      holePos: [50, 50],
+      obstacles: [
+        new CircleObstacle(500, 250, 70),
+        new RectObstacle(300, 300, 200, 20),
+        new RectObstacle(300, 200, 20, 120),
+      ],
+      par: 6
+    },
+    {
+      ballStart: [50, 450],
+      holePos: [850, 50],
+      obstacles: [
+        new RectObstacle(250, 200, 20, 200),
+        new CircleObstacle(550, 150, 50),
+        new RectObstacle(600, 300, 250, 20),
+        new CircleObstacle(750, 400, 40),
+      ],
+      par: 4
+    }
+  ];
+
+  // Performance rating helper
+  function getRating(shots, par) {
+    if (shots === 1) return "Hole in One!";
+    if (shots <= par - 2) return "Eagle";
+    if (shots === par - 1) return "Birdie";
+    if (shots === par) return "Par";
+    if (shots === par + 1) return "Bogey";
+    if (shots === par + 2) return "Double Bogey";
+    return "Ouch";
+  }
+
+  // Game manager
+  class Game {
+    constructor(canvas, levels) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext('2d');
+      this.levels = levels;
+      this.currentLevelIndex = 0;
+      this.ball = null;
+      this.hole = null;
+      this.obstacles = [];
+      this.dragging = false;
+      this.dragStart = null;
+      this.messageElem = document.getElementById('message');
+      this.levelDisplay = document.getElementById('levelDisplay');
+      this.nextLevelBtn = document.getElementById('nextLevelBtn');
+      this.resetBtn = document.getElementById('resetBtn');
+      this.scoreTableBody = document.querySelector('#scoreTable tbody');
+
+      // Track shots and results per level
+      this.shots = Array(this.levels.length).fill(0);
+      this.results = Array(this.levels.length).fill("");
+
+      this.initLevel();
+      this.bindEvents();
+      this.updateScoreTable();
+      this.loop();
+    }
+
+    initLevel() {
+      const level = this.levels[this.currentLevelIndex];
+      this.ball = new Ball(level.ballStart[0], level.ballStart[1]);
+      this.hole = new Hole(level.holePos[0], level.holePos[1]);
+      this.obstacles = level.obstacles;
+      this.messageElem.textContent = '';
+      this.levelDisplay.textContent = `Level: ${this.currentLevelIndex + 1} / ${this.levels.length}`;
+      this.nextLevelBtn.style.display = 'none';
+      this.shots[this.currentLevelIndex] = 0;
+    }
+
+    bindEvents() {
+      this.canvas.addEventListener('mousedown', (e) => this.onMouseDown(e));
+      this.canvas.addEventListener('mousemove', (e) => this.onMouseMove(e));
+      this.canvas.addEventListener('mouseup', (e) => this.onMouseUp(e));
+      this.nextLevelBtn.addEventListener('click', () => this.nextLevel());
+      this.resetBtn.addEventListener('click', () => this.resetLevel());
+    }
+
+    getMousePos(evt) {
+      const rect = this.canvas.getBoundingClientRect();
+      return new Vector(evt.clientX - rect.left, evt.clientY - rect.top);
+    }
+
+    onMouseDown(e) {
+      if (this.ball.moving) return; // Can't shoot while moving
+      const mousePos = this.getMousePos(e);
+      const dist = this.ball.pos.subtract(mousePos).length();
+      if (dist <= this.ball.radius + 10) {
+        this.dragging = true;
+        this.dragStart = mousePos;
+      }
+    }
+
+    onMouseMove(e) {
+      if (!this.dragging) return;
+      this.dragStart = this.getMousePos(e);
+    }
+
+    onMouseUp(e) {
+      if (!this.dragging) return;
+      const mousePos = this.getMousePos(e);
+      let shootVector = this.ball.pos.subtract(mousePos);
+      const power = Math.min(shootVector.length() / 8, 20);
+      if(power > 1){
+        this.ball.vel = shootVector.normalize().multiply(power);
+        this.ball.moving = true;
+        this.shots[this.currentLevelIndex]++;
+        this.updateScoreTable();
+      }
+      this.dragging = false;
+    }
+
+    nextLevel() {
+      if (this.currentLevelIndex < this.levels.length -1){
+        this.currentLevelIndex++;
+        this.initLevel();
+      } else {
+        this.messageElem.textContent = "You've completed all levels! 🎉";
+        this.nextLevelBtn.style.display = 'none';
+      }
+    }
+
+    resetLevel() {
+      this.initLevel();
+    }
+
+    update() {
+      this.ball.update();
+
+      // Collisions with obstacles
+      this.obstacles.forEach(obs => obs.collide(this.ball));
+
+      // Collisions with canvas borders (walls)
+      if(this.ball.pos.x - this.ball.radius < 0){
+        this.ball.pos.x = this.ball.radius;
+        this.ball.vel.x = -this.ball.vel.x * 0.8;
+      }
+      if(this.ball.pos.x + this.ball.radius > this.canvas.width){
+        this.ball.pos.x = this.canvas.width - this.ball.radius;
+        this.ball.vel.x = -this.ball.vel.x * 0.8;
+      }
+      if(this.ball.pos.y - this.ball.radius < 0){
+        this.ball.pos.y = this.ball.radius;
+        this.ball.vel.y = -this.ball.vel.y * 0.8;
+      }
+      if(this.ball.pos.y + this.ball.radius > this.canvas.height){
+        this.ball.pos.y = this.canvas.height - this.ball.radius;
+        this.ball.vel.y = -this.ball.vel.y * 0.8;
+      }
+
+      // Check if ball in hole
+      if (this.hole.contains(this.ball)) {
+        if(this.ball.moving) { // Ensure this triggers once per hole
+          this.ball.moving = false;
+          this.ball.vel = new Vector(0, 0);
+          // Calculate result for level
+          const shots = this.shots[this.currentLevelIndex];
+          const par = this.levels[this.currentLevelIndex].par;
+          const rating = getRating(shots, par);
+          this.results[this.currentLevelIndex] = rating;
+          this.messageElem.textContent = `Level Complete! Shots: ${shots} - ${rating}`;
+          this.nextLevelBtn.style.display = 'inline-block';
+          this.updateScoreTable();
+        }
+      }
+    }
+
+    updateScoreTable() {
+      // Clear table body
+      this.scoreTableBody.innerHTML = '';
+      this.levels.forEach((lvl, i) => {
+        const row = document.createElement('tr');
+        const levelCell = document.createElement('td');
+        levelCell.textContent = i + 1;
+        const shotsCell = document.createElement('td');
+        shotsCell.textContent = this.shots[i] || '-';
+        const resultCell = document.createElement('td');
+        resultCell.textContent = this.results[i] || '-';
+        row.appendChild(levelCell);
+        row.appendChild(shotsCell);
+        row.appendChild(resultCell);
+        this.scoreTableBody.appendChild(row);
+      });
+    }
+
+    draw() {
+      const ctx = this.ctx;
+      ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+
+      // Draw hole
+      this.hole.draw(ctx);
+
+      // Draw obstacles
+      this.obstacles.forEach(obs => obs.draw(ctx));
+
+      // Draw ball
+      this.ball.draw(ctx);
+
+      // Draw aiming line
+      if (this.dragging) {
+        ctx.strokeStyle = "#e76f51";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(this.ball.pos.x, this.ball.pos.y);
+        const mousePos = this.dragStart;
+        ctx.lineTo(mousePos.x, mousePos.y);
+        ctx.stroke();
+      }
+    }
+
+    loop() {
+      this.update();
+      this.draw();
+      requestAnimationFrame(() => this.loop());
+    }
+  }
+
+  const canvas = document.getElementById('gameCanvas');
+  const game = new Game(canvas, levels);
+
+})();
+</script>
+
+</body>
+</html>
